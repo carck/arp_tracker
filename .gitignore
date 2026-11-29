@@ -3,4 +3,5 @@
 
 .tmp/
 
-arp_tracker
+/build/
+/dist/

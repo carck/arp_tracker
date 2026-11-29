@@ -149,9 +149,12 @@ func ArpMonitor() {
 			}
 			mu.Lock()
 			if reachable {
+				wasAway := Devices[mac] == -1
 				Devices[mac] = time.Now().Unix() + awayInterval
-				Publish(GetObjectId(mac)+"/state", "home", true)
-				fmt.Printf("device present: %s\n", mac)
+				if wasAway {
+					Publish(GetObjectId(mac)+"/state", "home", true)
+					fmt.Printf("device present: %s\n", mac)
+				}
 			}
 			mu.Unlock()
 		}
@@ -190,7 +193,6 @@ func AwayTimer() {
 	go func(t *time.Ticker) {
 		for {
 			<-t.C
-			fmt.Println("Away timer!")
 			OnTimer()
 		}
 	}(timer1)
