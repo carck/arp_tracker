@@ -51,7 +51,10 @@ func SetupCfg() {
 	// setup hosts
 	if v, ok := Args["host"]; ok {
 		for i, d := range strings.Split(v, ",") {
-			Hosts[i] = d
+			if d == "" {
+                continue
+            }
+            Hosts = append(Hosts, d)
 		}
 	}
 }
