@@ -24,7 +24,7 @@
 #include <mosquitto.h>
 
 #define MAX_DEVICES 128
-#define MAX_HOSTS 64
+#define MAX_HOSTS 128
 #define MAC_LENGTH 18
 #define DEFAULT_INTERVAL 180
 #define DEFAULT_MQTT "192.168.1.5:1883"
