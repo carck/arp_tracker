@@ -1,0 +1,27 @@
+name: C
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDK host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl file g++ gawk gettext git libncurses-dev libssl-dev python3 rsync unzip xz-utils zlib1g-dev xsltproc
+      - name: Build IPK with OpenWrt SDK
+        run: ./scripts/build-openwrt-ipk.sh
+      - name: Upload IPK
+        uses: actions/upload-artifact@v4
+        with:
+          name: arp-tracker-ipk-ramips-mt7621
+          path: dist/arp-tracker_*.ipk
+          if-no-files-found: error
+          compression-level: 0
