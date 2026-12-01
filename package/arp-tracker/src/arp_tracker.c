@@ -526,8 +526,11 @@ static void handle_neighbour_message(struct app *app,
 
 static void read_neighbour_events(struct app *app, int fd)
 {
-	char buffer[8192];
-	ssize_t length = recv(fd, buffer, sizeof(buffer), 0);
+	union {
+		struct nlmsghdr alignment;
+		char data[8192];
+	} buffer;
+	ssize_t length = recv(fd, buffer.data, sizeof(buffer.data), 0);
 	int remaining;
 	struct nlmsghdr *header;
 
@@ -537,7 +540,7 @@ static void read_neighbour_events(struct app *app, int fd)
 		return;
 	}
 	remaining = (int)length;
-	for (header = (struct nlmsghdr *)buffer;
+	for (header = (struct nlmsghdr *)buffer.data;
 	     NLMSG_OK(header, remaining);
 	     header = NLMSG_NEXT(header, remaining))
 		handle_neighbour_message(app, header);
@@ -587,7 +590,7 @@ static void ping_hosts(struct app *app)
 	}
 }
 
-static void run(struct app *app, int neighbour_fd)
+static int run(struct app *app, int neighbour_fd)
 {
 	struct pollfd descriptors[2] = {
 		{
@@ -610,9 +613,21 @@ static void run(struct app *app, int neighbour_fd)
 
 		if (result < 0 && errno != EINTR) {
 			fprintf(stderr, "poll failed: %s\n", strerror(errno));
-			break;
+			return -1;
 		}
 		if (result > 0) {
+			if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				fprintf(stderr,
+					"neighbour socket poll error (revents: 0x%x)\n",
+					descriptors[0].revents);
+				return -1;
+			}
+			if (descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+				fprintf(stderr,
+					"wake fd poll error (revents: 0x%x)\n",
+					descriptors[1].revents);
+				return -1;
+			}
 			if (descriptors[0].revents & POLLIN)
 				read_neighbour_events(app, neighbour_fd);
 			if (descriptors[1].revents & POLLIN) {
@@ -645,6 +660,7 @@ static void run(struct app *app, int neighbour_fd)
 			next_ping = now + 1;
 		}
 	}
+	return 0;
 }
 
 static void cleanup(struct app *app, bool mqtt_library_initialized)
@@ -717,7 +733,10 @@ int main(int argc, char **argv)
 		"ARP tracker started (tracking %zu device%s; away interval: %ld seconds)\n",
 		app.device_count, app.device_count == 1 ? "" : "s",
 		app.interval);
-	run(&app, neighbour_fd);
+	if (run(&app, neighbour_fd) != 0) {
+		close(neighbour_fd);
+		goto done;
+	}
 	close(neighbour_fd);
 	result = EXIT_SUCCESS;
 
