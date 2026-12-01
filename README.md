@@ -47,5 +47,8 @@ uci commit arp_tracker
 
 `target` and `host` accept comma-separated values. `interval` is the number of
 seconds without a usable neighbour update before a device is marked away.
-`host` entries are pinged for ten rounds when `homeassistant/door` is received.
+When `homeassistant/door` is received while any tracked device is offline, the
+tracker sends UDP probes to each configured `host` for ten rounds. The kernel
+performs normal IPv4 neighbour resolution as needed; this does not force an
+immediate ARP request when a valid neighbour entry is already cached.
 MQTT uses an unencrypted connection, matching the original implementation.

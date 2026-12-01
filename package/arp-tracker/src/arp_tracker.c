@@ -2,14 +2,16 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <arpa/inet.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <linux/neighbour.h>
 #include <net/if_arp.h>
+#include <netdb.h>
+#include <netinet/ip_icmp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,11 +44,11 @@ struct app {
 	long interval;
 	struct mosquitto *mqtt;
 	int wake_fd;
+	int probe_fd;
 	pthread_mutex_t lock;
 };
 
 static volatile sig_atomic_t running = 1;
-extern char **environ;
 
 static void handle_signal(int signal_number)
 {
@@ -148,7 +150,7 @@ static int add_hosts(struct app *app, const char *value)
 	for (entry = strtok_r(copy, ",", &save); entry;
 	     entry = strtok_r(NULL, ",", &save)) {
 		if (entry[0] == '-') {
-			fprintf(stderr, "invalid ping host: %s\n", entry);
+			fprintf(stderr, "invalid host: %s\n", entry);
 			goto error;
 		}
 		if (app->host_count == MAX_HOSTS) {
@@ -169,6 +171,18 @@ error:
 		free(app->hosts[--app->host_count]);
 	free(copy);
 	return -1;
+}
+
+static int init_probe_socket(struct app *app)
+{
+	app->probe_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+			       IPPROTO_ICMP);
+	if (app->probe_fd < 0) {
+		fprintf(stderr, "cannot create host probe socket: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	return 0;
 }
 
 static int parse_arguments(struct app *app, int argc, char **argv,
@@ -568,31 +582,60 @@ static void check_away_devices(struct app *app)
 	pthread_mutex_unlock(&app->lock);
 }
 
-static void ping_hosts(struct app *app)
+static void probe_hosts(struct app *app)
 {
 	size_t i;
 
 	for (i = 0; i < app->host_count; i++) {
-		pid_t child;
-		char *arguments[] = {
-			"ping",
-			"-c",
-			"1",
-			app->hosts[i],
-			NULL,
-		};
-		int result = posix_spawnp(&child, "ping", NULL, NULL, arguments,
-					  environ);
+		struct addrinfo hints = {0};
+		struct addrinfo *addresses = NULL;
+		struct icmphdr packet = {0};
+		int result;
 
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_DGRAM;
+		hints.ai_protocol = IPPROTO_ICMP;
+		result = getaddrinfo(app->hosts[i], NULL, &hints, &addresses);
 		if (result != 0)
-			fprintf(stderr, "cannot start ping for %s: %s\n",
-				app->hosts[i], strerror(result));
+			continue;
+		packet.type = ICMP_ECHO;
+		packet.code = 0;
+		packet.un.echo.sequence = htons(1);
+		sendto(app->probe_fd, &packet, sizeof(packet), 0,
+		       addresses->ai_addr, addresses->ai_addrlen);
+		freeaddrinfo(addresses);
+	}
+}
+
+static void drain_probe_replies(struct app *app)
+{
+	char buffer[512];
+
+	for (;;) {
+		ssize_t length = recv(app->probe_fd, buffer, sizeof(buffer), 0);
+
+		if (length >= 0 || errno == EINTR)
+			continue;
+		if (errno != EAGAIN && errno != EWOULDBLOCK)
+			fprintf(stderr, "cannot read probe socket: %s\n",
+				strerror(errno));
+		return;
 	}
 }
 
 static int run(struct app *app, int neighbour_fd)
 {
-	struct pollfd descriptors[2] = {
+	static const char *const descriptor_names[] = {
+		"neighbour socket",
+		"wake fd",
+		"probe socket",
+	};
+	static const short error_events[] = {
+		POLLERR | POLLHUP | POLLNVAL,
+		POLLERR | POLLHUP | POLLNVAL,
+		POLLHUP | POLLNVAL,
+	};
+	struct pollfd descriptors[3] = {
 		{
 			.fd = neighbour_fd,
 			.events = POLLIN,
@@ -601,13 +644,17 @@ static int run(struct app *app, int neighbour_fd)
 			.fd = app->wake_fd,
 			.events = POLLIN,
 		},
+		{
+			.fd = app->probe_fd,
+			.events = POLLIN,
+		},
 	};
-	time_t next_ping = 0;
+	time_t next_probe = 0;
 	time_t next_away_check = 0;
-	unsigned int ping_rounds = 0;
+	unsigned int probe_rounds = 0;
 
 	while (running) {
-		int result = poll(descriptors, 2, 1000);
+		int result = poll(descriptors, 3, 1000);
 		time_t now = time(NULL);
 		bool door_event = false;
 
@@ -616,17 +663,16 @@ static int run(struct app *app, int neighbour_fd)
 			return -1;
 		}
 		if (result > 0) {
-			if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-				fprintf(stderr,
-					"neighbour socket poll error (revents: 0x%x)\n",
-					descriptors[0].revents);
-				return -1;
-			}
-			if (descriptors[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
-				fprintf(stderr,
-					"wake fd poll error (revents: 0x%x)\n",
-					descriptors[1].revents);
-				return -1;
+			size_t i;
+
+			for (i = 0; i < 3; i++) {
+				if (descriptors[i].revents & error_events[i]) {
+					fprintf(stderr,
+						"%s poll error (revents: 0x%x)\n",
+						descriptor_names[i],
+						descriptors[i].revents);
+					return -1;
+				}
 			}
 			if (descriptors[0].revents & POLLIN)
 				read_neighbour_events(app, neighbour_fd);
@@ -644,6 +690,8 @@ static int run(struct app *app, int neighbour_fd)
 						strerror(errno));
 				door_event = true;
 			}
+			if (descriptors[2].revents & (POLLIN | POLLERR))
+				drain_probe_replies(app);
 		}
 
 		if (now >= next_away_check) {
@@ -651,13 +699,13 @@ static int run(struct app *app, int neighbour_fd)
 			next_away_check = now + 10;
 		}
 		if (door_event) {
-			ping_rounds = 10;
-			next_ping = now;
+			probe_rounds = 10;
+			next_probe = now;
 		}
-		if (ping_rounds > 0 && now >= next_ping) {
-			ping_hosts(app);
-			ping_rounds--;
-			next_ping = now + 1;
+		if (probe_rounds > 0 && now >= next_probe) {
+			probe_hosts(app);
+			probe_rounds--;
+			next_probe = now + 1;
 		}
 	}
 	return 0;
@@ -674,6 +722,8 @@ static void cleanup(struct app *app, bool mqtt_library_initialized)
 	}
 	if (app->wake_fd >= 0)
 		close(app->wake_fd);
+	if (app->probe_fd >= 0)
+		close(app->probe_fd);
 	for (i = 0; i < app->host_count; i++)
 		free(app->hosts[i]);
 	pthread_mutex_destroy(&app->lock);
@@ -691,11 +741,14 @@ int main(int argc, char **argv)
 	bool mqtt_library_initialized = false;
 
 	app.wake_fd = -1;
+	app.probe_fd = -1;
 	if (pthread_mutex_init(&app.lock, NULL) != 0) {
 		fprintf(stderr, "cannot initialize mutex\n");
 		return EXIT_FAILURE;
 	}
 	if (parse_arguments(&app, argc, argv, &mqtt_address) != 0)
+		goto done;
+	if (init_probe_socket(&app) != 0)
 		goto done;
 	if (app.device_count == 0)
 		fprintf(stderr, "no target MAC addresses configured\n");
@@ -728,7 +781,6 @@ int main(int argc, char **argv)
 		close(neighbour_fd);
 		goto done;
 	}
-	signal(SIGCHLD, SIG_IGN);
 	fprintf(stderr,
 		"ARP tracker started (tracking %zu device%s; away interval: %ld seconds)\n",
 		app.device_count, app.device_count == 1 ? "" : "s",
