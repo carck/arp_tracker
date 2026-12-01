@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +43,7 @@ struct app {
 	char *hosts[MAX_HOSTS];
 	size_t host_count;
 	long interval;
+	bool debug;
 	struct mosquitto *mqtt;
 	int wake_fd;
 	int probe_fd;
@@ -54,6 +56,17 @@ static void handle_signal(int signal_number)
 {
 	(void)signal_number;
 	running = 0;
+}
+
+static void debug_log(const struct app *app, const char *format, ...)
+{
+	va_list arguments;
+
+	if (!app->debug)
+		return;
+	va_start(arguments, format);
+	vfprintf(stderr, format, arguments);
+	va_end(arguments);
 }
 
 static bool normalize_mac(const char *input, char output[MAC_LENGTH])
@@ -175,7 +188,7 @@ error:
 
 static int init_probe_socket(struct app *app)
 {
-	app->probe_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	app->probe_fd = socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK,
 			       IPPROTO_ICMP);
 	if (app->probe_fd < 0) {
 		fprintf(stderr, "cannot create host probe socket: %s\n",
@@ -183,6 +196,19 @@ static int init_probe_socket(struct app *app)
 		return -1;
 	}
 	return 0;
+}
+
+static uint16_t icmp_checksum(const struct icmphdr *packet)
+{
+	const unsigned char *bytes = (const unsigned char *)packet;
+	uint32_t sum = 0;
+	size_t i;
+
+	for (i = 0; i < sizeof(*packet); i += 2)
+		sum += ((uint32_t)bytes[i] << 8) | bytes[i + 1];
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return htons((uint16_t)~sum);
 }
 
 static int parse_arguments(struct app *app, int argc, char **argv,
@@ -234,6 +260,16 @@ static int parse_arguments(struct app *app, int argc, char **argv,
 				result = -1;
 			} else {
 				app->interval = interval;
+			}
+		} else if (strcmp(argument, "debug") == 0) {
+			if (strcmp(value, "0") == 0)
+				app->debug = false;
+			else if (strcmp(value, "1") == 0)
+				app->debug = true;
+			else {
+				fprintf(stderr, "invalid debug value (expected 0 or 1): %s\n",
+					value);
+				result = -1;
 			}
 		} else {
 			fprintf(stderr, "unknown argument: %s\n", argument);
@@ -584,6 +620,7 @@ static void check_away_devices(struct app *app)
 
 static void probe_hosts(struct app *app)
 {
+	static uint16_t sequence;
 	size_t i;
 
 	for (i = 0; i < app->host_count; i++) {
@@ -591,18 +628,24 @@ static void probe_hosts(struct app *app)
 		struct addrinfo *addresses = NULL;
 		struct icmphdr packet = {0};
 		int result;
+		ssize_t sent;
 
 		hints.ai_family = AF_INET;
-		hints.ai_socktype = SOCK_DGRAM;
+		hints.ai_socktype = SOCK_RAW;
 		hints.ai_protocol = IPPROTO_ICMP;
 		result = getaddrinfo(app->hosts[i], NULL, &hints, &addresses);
 		if (result != 0)
 			continue;
 		packet.type = ICMP_ECHO;
 		packet.code = 0;
-		packet.un.echo.sequence = htons(1);
-		sendto(app->probe_fd, &packet, sizeof(packet), 0,
-		       addresses->ai_addr, addresses->ai_addrlen);
+		packet.un.echo.id = htons((uint16_t)getpid());
+		packet.un.echo.sequence = htons(++sequence);
+		packet.checksum = icmp_checksum(&packet);
+		sent = sendto(app->probe_fd, &packet, sizeof(packet), 0,
+			      addresses->ai_addr, addresses->ai_addrlen);
+		if (sent < 0)
+			debug_log(app, "cannot send probe to %s: %s\n",
+				app->hosts[i], strerror(errno));
 		freeaddrinfo(addresses);
 	}
 }

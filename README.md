@@ -47,8 +47,12 @@ uci commit arp_tracker
 
 `target` and `host` accept comma-separated values. `interval` is the number of
 seconds without a usable neighbour update before a device is marked away.
+Set `debug` to `1` to log probe-send failures; it defaults to `0`. Other error
+logs remain visible regardless of debug mode.
 When `homeassistant/door` is received while any tracked device is offline, the
-tracker sends UDP probes to each configured `host` for ten rounds. The kernel
-performs normal IPv4 neighbour resolution as needed; this does not force an
-immediate ARP request when a valid neighbour entry is already cached.
+tracker sends ICMP echo probes to each configured `host` for ten rounds, using
+a raw socket like BusyBox ping. The service needs permission to create raw
+sockets (normally available when run as root). The kernel performs normal IPv4
+neighbour resolution as needed; this does not force an immediate ARP request
+when a valid neighbour entry is already cached.
 MQTT uses an unencrypted connection, matching the original implementation.
