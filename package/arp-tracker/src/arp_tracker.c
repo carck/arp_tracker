@@ -282,9 +282,12 @@ static void publish_device(struct app *app, struct device *device)
 	char object_id[13];
 	char topic[160];
 	char payload[512];
+	const char *state = device->expires == -1 ? "not_home" : "home";
 
 	mac_object_id(device->mac, object_id);
 
+	fprintf(stderr, "publishing device: %s (state: %s)\n", device->mac,
+		state);
 	snprintf(topic, sizeof(topic), "homeassistant/device_tracker/%s/config",
 		 object_id);
 	snprintf(payload, sizeof(payload),
@@ -295,7 +298,7 @@ static void publish_device(struct app *app, struct device *device)
 	publish(app, topic, payload, false);
 
 	snprintf(topic, sizeof(topic), "%s/state", object_id);
-	publish(app, topic, device->expires == -1 ? "not_home" : "home", true);
+	publish(app, topic, state, true);
 }
 
 static void publish_all_devices(struct app *app)
@@ -714,7 +717,9 @@ int main(int argc, char **argv)
 		goto done;
 	}
 	signal(SIGCHLD, SIG_IGN);
-	fprintf(stderr, "ARP tracker started (away interval: %ld seconds)\n",
+	fprintf(stderr,
+		"ARP tracker started (tracking %zu device%s; away interval: %ld seconds)\n",
+		app.device_count, app.device_count == 1 ? "" : "s",
 		app.interval);
 	run(&app, neighbour_fd);
 	close(neighbour_fd);
