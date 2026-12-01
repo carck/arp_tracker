@@ -480,8 +480,6 @@ static void update_device(struct app *app, const char *mac, bool present)
 			publish(app, topic, "home", true);
 			fprintf(stderr, "device present: %s\n", mac);
 		}
-	} else if (device->expires != -1) {
-		device->expires = now + app->interval;
 	}
 	pthread_mutex_unlock(&app->lock);
 }
@@ -496,8 +494,7 @@ static void handle_neighbour_message(struct app *app,
 	bool found_mac = false;
 	bool present;
 
-	if (header->nlmsg_type != RTM_NEWNEIGH &&
-	    header->nlmsg_type != RTM_DELNEIGH)
+	if (header->nlmsg_type != RTM_NEWNEIGH)
 		return;
 	if (header->nlmsg_len < NLMSG_LENGTH(sizeof(*neighbour)))
 		return;
@@ -521,10 +518,9 @@ static void handle_neighbour_message(struct app *app,
 	if (!found_mac)
 		return;
 
-	present = header->nlmsg_type == RTM_NEWNEIGH &&
-		  (neighbour->ndm_state &
-		   (NUD_REACHABLE | NUD_STALE | NUD_DELAY | NUD_PROBE |
-		    NUD_PERMANENT | NUD_NOARP)) != 0;
+	present = (neighbour->ndm_state & NUD_REACHABLE) != 0;
+	if (!present)
+		return;
 	update_device(app, mac, present);
 }
 
@@ -637,7 +633,7 @@ static void run(struct app *app, int neighbour_fd)
 
 		if (now >= next_away_check) {
 			check_away_devices(app);
-			next_away_check = now + 1;
+			next_away_check = now + 10;
 		}
 		if (door_event) {
 			ping_rounds = 10;
