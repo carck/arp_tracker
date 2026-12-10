@@ -528,7 +528,7 @@ static void update_device(struct app *app, const char *mac, bool present)
 			mac_object_id(mac, object_id);
 			snprintf(topic, sizeof(topic), "%s/state", object_id);
 			publish(app, topic, "home", true);
-			fprintf(stderr, "device present: %s\n", mac);
+			debug_log(app, "device present: %s\n", mac);
 		}
 	}
 	pthread_mutex_unlock(&app->lock);
@@ -612,7 +612,7 @@ static void check_away_devices(struct app *app)
 			snprintf(topic, sizeof(topic), "%s/state", object_id);
 			device->expires = -1;
 			publish(app, topic, "not_home", true);
-			fprintf(stderr, "device away: %s\n", device->mac);
+			debug_log(app, "device away: %s\n", device->mac);
 		}
 	}
 	pthread_mutex_unlock(&app->lock);
@@ -697,7 +697,7 @@ static int run(struct app *app, int neighbour_fd)
 	unsigned int probe_rounds = 0;
 
 	while (running) {
-		int result = poll(descriptors, 3, 1000);
+		int result = poll(descriptors, 3, 3000);
 		time_t now = time(NULL);
 		bool door_event = false;
 
